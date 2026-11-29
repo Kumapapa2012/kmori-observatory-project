@@ -1044,10 +1044,96 @@ async function loadQuickTargets() {
 $("open-track").addEventListener("click", () => {
   openSheet("track");
   if (!$("track-quick").children.length) loadQuickTargets();
+  loadVisible();
   refreshTrackInfo();
 });
 $("close-track").addEventListener("click", closeSheet);
-closeHooks.track = hidePlan;
+closeHooks.track = () => { hidePlan(); clearTimeout(listTimer); };
+// 見える天体の一覧。ホストは空の範囲に入る天体を返し、絞り込みと並べ替えは画面で行う
+const TYPE_LABELS = {planet: "惑星・月", star: "恒星", open: "散開星団", globular: "球状星団", galaxy: "銀河",
+  nebula: "星雲", planetary: "惑星状星雲", other: "その他"};
+const LIST_LIMIT = 200;
+let visibleList = null, listTimer = 0, listType = "all", listSort = {key: "mag", dir: 1};
+async function loadVisible() {
+  clearTimeout(listTimer);
+  if ($("track").hidden) return;
+  try {
+    const response = await fetch("/api/sky/visible");
+    if (!response.ok) throw new Error(response.status === 404 ? "サーバーを再起動すると使えます" : "一覧を取得できません");
+    visibleList = await response.json();
+    renderVisible();
+  } catch (e) {
+    $("list-state").textContent = e instanceof TypeError ? "サーバーに接続できません" : e.message;
+  }
+  listTimer = setTimeout(loadVisible, 30000);
+}
+function matchesType(o) {
+  if (listType === "all") return true;
+  if (listType === "double") return !!o.sep;
+  if (listType === "messier") return o.messier;
+  if (listType === "dso") return o.type !== "star" && o.type !== "planet";
+  return o.type === listType;
+}
+const normalizeName = s => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+// 等級が分からないものは暗い側に並べる。月は最も明るいとみなす
+const sortMag = o => o.key === "moon" ? -13 : o.mag ?? 99;
+function renderVisible() {
+  for (const b of $("list-types").children) b.classList.toggle("on", b.dataset.type === listType);
+  for (const th of $("list-table").tHead.rows[0].cells) {
+    th.className = th.dataset.sort === listSort.key ? (listSort.dir > 0 ? "asc" : "desc") : "";
+  }
+  if (!visibleList) return;
+  const text = normalizeName($("list-search").value);
+  const maxMag = $("list-max-mag").value;
+  const rows = visibleList.objects.filter(o => matchesType(o) &&
+    (maxMag === "" || sortMag(o) <= +maxMag) &&
+    (!text || normalizeName(`${o.label} ${o.key} ${o.names}`).includes(text)));
+  const value = {label: o => o.label, mag: sortMag, type: o => TYPE_LABELS[o.type], az: o => o.az, alt: o => o.alt}[listSort.key];
+  rows.sort((a, b) => {
+    const x = value(a), y = value(b);
+    const order = typeof x === "string" ? x.localeCompare(y, "ja", {numeric: true}) : x - y;
+    return order * listSort.dir || sortMag(a) - sortMag(b);
+  });
+  const body = $("list-table").tBodies[0];
+  body.textContent = "";
+  for (const o of rows.slice(0, LIST_LIMIT)) {
+    const tr = body.insertRow();
+    tr.dataset.key = o.key;
+    tr.classList.toggle("on", o.key === trackTarget);
+    const note = listType === "double" ? `（${o.sep.toFixed(0)}″）` : "";
+    for (const text of [o.label + note, o.mag === null ? "—" : o.mag.toFixed(1), TYPE_LABELS[o.type],
+      `${o.az.toFixed(0)}°`, `${o.alt.toFixed(0)}°`]) tr.insertCell().textContent = text;
+  }
+  const notes = [`${rows.length} 件${rows.length > LIST_LIMIT ? `（先頭の ${LIST_LIMIT} 件を表示）` : ""}`,
+    visibleList.mask_set ? `空の範囲の中、高度 ${visibleList.min_alt.toFixed(0)}〜${visibleList.max_alt.toFixed(0)}°`
+      : `空の範囲が未設定なので、全方位の高度 ${visibleList.min_alt.toFixed(0)}° 以上`];
+  if (!visibleList.catalog) notes.push("星表がないので惑星と月だけです（tools/build_catalog.py を実行）");
+  if (visibleList.sun_alt > 0) notes.push("太陽が出ています。太陽の近くには向けないでください");
+  $("list-state").textContent = notes.join("。");
+}
+$("list-types").addEventListener("click", e => {
+  if (!e.target.dataset.type) return;
+  listType = e.target.dataset.type;
+  $("list-scroll").scrollTop = 0;
+  renderVisible();
+});
+$("list-table").tHead.addEventListener("click", e => {
+  const key = e.target.dataset.sort;
+  if (!key) return;
+  // 高度は高い順から、ほかは小さい順（等級は明るい順）から並べる
+  listSort = {key, dir: listSort.key === key ? -listSort.dir : key === "alt" ? -1 : 1};
+  renderVisible();
+});
+$("list-table").tBodies[0].addEventListener("click", e => {
+  const tr = e.target.closest("tr");
+  if (!tr) return;
+  selectTrack(tr.dataset.key);
+  renderVisible();
+  $("goto-plan").scrollIntoView({block: "nearest"});
+});
+$("list-search").addEventListener("input", renderVisible);
+$("list-max-mag").addEventListener("change", renderVisible);
+selectTab("track", "list");
 $("track-lookup").addEventListener("click", () => { if ($("track-query").value.trim()) selectTrack($("track-query").value.trim()); });
 $("track-query").addEventListener("keydown", e => { if (e.key === "Enter") $("track-lookup").click(); });
 $("goto-plan").addEventListener("click", async () => {

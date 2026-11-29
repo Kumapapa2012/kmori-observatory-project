@@ -136,6 +136,11 @@ def resolve(query):
         target = STARS.get(key)
         return {"key": key, "label": LABELS.get(key, key), "kind": "catalog",
                 "body": None if target else BODIES[key], "object": target}
+    from . import catalog  # このファイルを単体で実行できるよう、ここで読み込む
+    entry = catalog.find(text)
+    if entry:
+        return {"key": entry["key"], "label": entry["label"], "kind": "catalog", "body": None,
+                "object": Star(ra_hours=entry["ra"] / 15.0, dec_degrees=entry["dec"])}
     if not re.search(r"\d", text):
         raise TargetError(f"一覧にない名前です: {text}。赤経・赤緯で入力してください")
     ra_hours, dec = parse_radec(text)

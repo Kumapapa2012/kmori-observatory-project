@@ -57,6 +57,13 @@ class SkyApiTest(unittest.TestCase):
         self.assertIn("uranus", keys)
         json.dumps(catalog)
 
+    def test_visible(self):
+        result = self.endpoint("/api/sky/visible", "GET")()
+        json.dumps(result)
+        self.assertFalse(result["mask_set"])
+        for row in result["objects"]:
+            self.assertTrue(result["min_alt"] <= row["alt"] <= result["max_alt"])
+
     def test_goto_and_tracking_need_the_mount(self):
         self.assertEqual(self.endpoint("/api/goto/plan", "POST")({"target": "m1"}).status_code, 503)
         self.assertEqual(self.endpoint("/api/tracking", "POST")({"target": "m1"}).status_code, 503)

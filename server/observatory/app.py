@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 
 from . import alignment as alignment_model
+from . import catalog as catalog_model
 from .camera import Camera
 from .capture import Capture, CaptureError
 from .config import ROOT, resolve
@@ -1009,6 +1010,16 @@ def create_app(cfg):
     def sky_catalog():
         return {"quick": [{"key": k, "label": v} for k, v in TRACK_TARGETS.items()],
                 "all": [{"key": k, "label": v} for k, v in LABELS.items()]}
+
+    @app.get("/api/sky/visible")
+    def sky_visible():
+        """今、見えている空の範囲に入る天体の一覧。並べ替えと絞り込みは画面で行う。"""
+        saved = store.get()["sky_mask"]
+        mask = saved or plate_model.DEFAULT_SKY_MASK
+        max_alt = DIRECT_GOTO_MAX_ALT if direct else GOTO_MAX_ALT
+        return {"objects": catalog_model.visible_objects(sky, mask, max_alt), "mask_set": saved is not None,
+                "min_alt": mask["min_alt"], "max_alt": max_alt, "sun_alt": float(sky.altaz("sun")[1]),
+                "catalog": bool(catalog_model.load()[0])}
 
     @app.get("/api/sky/lookup")
     def sky_lookup(q: str = ""):

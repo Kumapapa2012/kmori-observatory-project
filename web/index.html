@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Observatory</title>
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head><body>
 <div id="app">
   <!-- 表示は main（主鏡が大きくファインダーがワイプ）、finder（その逆）、split（横並び） -->
@@ -125,10 +125,33 @@
   </div>
   <div id="track" class="panel sheet" hidden>
     <div class="head"><span class="title">導入と追尾</span><button id="close-track" class="close" aria-label="閉じる">×</button></div>
-    <div class="row" id="track-quick"></div>
-    <div class="row track-query">
-      <input type="text" id="track-query" placeholder="名前（M1、天王星）か 赤経 赤緯（5h34m31.9s +22°00'52&quot;）" autocomplete="off">
-      <button id="track-lookup">調べる</button>
+    <div class="row tabs" data-tabs="track"><button data-tab="list">見える天体</button><button data-tab="query">名前・座標</button></div>
+    <div class="page" data-page="track:list">
+      <div class="row" id="list-types">
+        <button data-type="all">すべて</button><button data-type="planet">惑星・月</button><button data-type="star">恒星</button>
+        <button data-type="double">二重星</button><button data-type="messier">メシエ</button><button data-type="dso">星雲・星団・銀河</button>
+      </div>
+      <div class="row list-filter">
+        <input type="text" id="list-search" placeholder="名前で絞る" autocomplete="off">
+        <select id="list-max-mag" aria-label="等級の上限">
+          <option value="">等級すべて</option><option value="2">2 等まで</option><option value="4">4 等まで</option>
+          <option value="6">6 等まで</option><option value="8">8 等まで</option>
+        </select>
+      </div>
+      <div id="list-scroll">
+        <table id="list-table">
+          <thead><tr><th data-sort="label">名前</th><th data-sort="mag">等級</th><th data-sort="type">種類</th><th data-sort="az">方位</th><th data-sort="alt">高度</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="list-state" class="note"></div>
+    </div>
+    <div class="page" data-page="track:query">
+      <div class="row" id="track-quick"></div>
+      <div class="row track-query">
+        <input type="text" id="track-query" placeholder="名前（M1、天王星）か 赤経 赤緯（5h34m31.9s +22°00'52&quot;）" autocomplete="off">
+        <button id="track-lookup">調べる</button>
+      </div>
     </div>
     <div id="track-info" class="note"></div>
     <div id="track-plan" hidden>
@@ -170,5 +193,5 @@
   <button id="stop">停止</button>
 </div>
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="app.js?v=18"></script>
+<script src="app.js?v=19"></script>
 </body></html>

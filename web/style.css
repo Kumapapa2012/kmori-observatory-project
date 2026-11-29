@@ -195,3 +195,18 @@ button:disabled { opacity: .45; }
 #focus-speeds button { flex: 1; }
 .focus-move { flex: 1; min-height: 44px; touch-action: none; }
 .focus-move.on { background: var(--frame-line); color: #fff; }
+
+/* 見える天体の一覧。パネルの中で一覧だけを送る */
+#list-types button { padding: 4px 8px; }
+#list-types button.on { background: var(--frame-line); color: #fff; }
+.list-filter input { flex: 1; min-width: 0; padding: 5px; }
+.list-filter select { font: inherit; color: var(--ink); background: #f5eedd; border: 1px solid var(--frame-line); border-radius: 6px; padding: 4px; }
+#list-scroll { max-height: 190px; overflow: auto; touch-action: pan-y; border: 1px solid var(--frame-line); border-radius: 6px; scrollbar-width: thin; }
+#list-table th { position: sticky; top: 0; background: var(--frame); font-weight: 500; cursor: pointer; white-space: nowrap; }
+#list-table th, #list-table td { padding: 4px 3px; text-align: right; }
+#list-table td { white-space: nowrap; }
+#list-table th:first-child, #list-table td:first-child { text-align: left; white-space: normal; padding-left: 6px; }
+#list-table th.asc::after { content: "▲"; font-size: 9px; }
+#list-table th.desc::after { content: "▼"; font-size: 9px; }
+#list-table tbody tr { cursor: pointer; border-top: 1px solid #9c8a6655; }
+#list-table tbody tr.on { background: var(--frame-line); color: #fff; }

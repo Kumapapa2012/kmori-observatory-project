@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import alignment as alignment_model
 from . import catalog as catalog_model
+from . import host
 from .camera import Camera
 from .capture import Capture, CaptureError
 from .config import ROOT, resolve
@@ -607,6 +608,23 @@ def create_app(cfg):
 
     # 緊急停止は WebSocket が切れていても効くように、単純な POST で受ける
     app.post("/api/mount/stop")(stop_mount)
+
+    @app.post("/api/host/reboot")
+    def reboot_host(request: Request, body: dict = Body(...)):
+        # 他のサイトのページから送れないように、JSON と明示の確認だけを受ける
+        if not request.headers.get("content-type", "").startswith("application/json") or body.get("confirm") is not True:
+            return JSONResponse({"error": "confirm を true にして JSON で送ってください"}, 400)
+        if capture.status()["kind"] != "none":
+            return JSONResponse({"error": "撮影中です。撮影を止めてから再起動してください"}, 409)
+        if not host.can_reboot():
+            return JSONResponse({"error": "このホストは画面からの再起動を許可していません"}, 503)
+        print(f"host reboot from {request.client.host if request.client else '?'}", flush=True)
+        clear_tracking()
+        # 止められなくても再起動は続ける。架台との通信の不調から戻すために再起動することがある
+        if isinstance(stop_mount(), JSONResponse):
+            print("reboot: mount stop was not confirmed", flush=True)
+        host.reboot_later()
+        return {"ok": True}
 
     @app.get("/stop")
     def stop_page():

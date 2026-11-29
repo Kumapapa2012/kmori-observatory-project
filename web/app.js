@@ -198,10 +198,20 @@ for (const bar of document.querySelectorAll("[data-tabs]")) {
 
 // 状態の WebSocket。切れたら接続し直し、最初の受信で現在の状態を受け取る
 let ws = null;
+// 画面から指示した再起動の進み具合
+let rebooting = false, wentDown = false;
 function connectStatus() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${scheme}://${location.host}/api/ws`);
-  ws.onopen = () => { wsOpen = true; render(); };
+  ws.onopen = () => {
+    wsOpen = true;
+    if (rebooting && wentDown) {
+      rebooting = wentDown = false;
+      $("host-reboot").disabled = false;
+      $("host-state").textContent = "再起動しました";
+    }
+    render();
+  };
   ws.onmessage = e => {
     const message = JSON.parse(e.data);
     if (message.type === "status") {
@@ -214,6 +224,7 @@ function connectStatus() {
   };
   ws.onclose = () => {
     wsOpen = false;
+    if (rebooting) wentDown = true;
     latest = null;
     releaseStick(false);
     render();
@@ -1191,6 +1202,23 @@ $("fullscreen").addEventListener("click", async () => {
     await document.documentElement.requestFullscreen();
     await screen.orientation.lock("landscape");
   } catch (e) { /* 非対応のブラウザでは CSS の回転で横表示を保つ */ }
+});
+
+// ホストの再起動。結果は接続の切断と復帰で分かる
+$("host-reboot").addEventListener("click", async () => {
+  if (!confirm("ホストを再起動します。架台は停止し、映像と操作は 1〜2 分使えません。")) return;
+  releaseStick();
+  $("host-reboot").disabled = true;
+  try {
+    const r = await postJson("/api/host/reboot", {confirm: true});
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || "再起動できませんでした");
+    rebooting = true;
+    $("host-state").textContent = "再起動しています。戻らない場合は Wi-Fi の接続先を確かめてください";
+  } catch (e) {
+    $("host-reboot").disabled = false;
+    $("host-state").textContent = e instanceof TypeError ? "再起動の指示を送れませんでした" : e.message;
+  }
 });
 
 render();

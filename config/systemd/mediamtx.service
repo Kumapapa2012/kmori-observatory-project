@@ -6,3 +6,6 @@ WorkingDirectory=%h/claude_code/kmori-observatory-project
 ExecStart=%h/claude_code/kmori-observatory-project/bin/mediamtx config/mediamtx.yml
 Restart=on-failure
 RestartSec=3
+
+[Install]
+WantedBy=default.target

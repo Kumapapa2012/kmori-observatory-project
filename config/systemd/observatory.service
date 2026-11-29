@@ -1,6 +1,7 @@
 [Unit]
 Description=Observatory server
 After=mediamtx.service
+Wants=mediamtx.service
 
 [Service]
 WorkingDirectory=%h/claude_code/kmori-observatory-project
@@ -8,3 +9,6 @@ Environment=PYTHONPATH=server
 ExecStart=/usr/bin/python3 -m observatory --config config/observatory.toml
 Restart=on-failure
 RestartSec=3
+
+[Install]
+WantedBy=default.target

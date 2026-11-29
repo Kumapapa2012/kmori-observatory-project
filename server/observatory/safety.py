@@ -34,7 +34,8 @@ class SafetyConfig:
     restricted_rate: float = 0.3  # 度/秒
     max_rate: float = 3.0  # 十字キーと導入の速さの上限（度/秒）
     track_max_rate: float = 0.05  # 追尾の速さの上限（度/秒）
-    max_move_deg: float = 45.0
+    max_move_deg: float = 45.0  # 十字キーの 1 回の操作の上限
+    max_goto_deg: float = 45.0  # 1 回の導入で各軸を動かしてよい量
     max_move_seconds: float = 120.0
     jump_margin: float = 0.5  # 速さ × 時間に足す余裕（度）
     # 基板が動いている軸で許す速さ（度/秒）。高速の目標移動は 2026-11-21 の実測で両軸とも
@@ -132,6 +133,17 @@ def check_sun(cfg, reference, target_axis, sun_altaz):
     sep = angular_separation(p["az"], p["alt"], sun_altaz[0], sun_altaz[1])
     if sep < cfg.sun_min_sep:
         raise SafetyError(f"太陽から {sep:.1f}° の向きです（{cfg.sun_min_sep:.0f}° 以内には向けません）")
+
+
+def check_sun_path(cfg, reference, start_axis, target_axis, sun_altaz, step=2.0):
+    """導入の道筋（方位を先に、次に高度。1 軸ずつ動かす）のどこかが太陽に近すぎれば SafetyError。"""
+    point = dict(start_axis)
+    for axis in ("az", "alt"):
+        begin = point[axis]
+        count = max(1, math.ceil(abs(target_axis[axis] - begin) / step))
+        for n in range(1, count + 1):
+            point[axis] = begin + (target_axis[axis] - begin) * n / count
+            check_sun(cfg, reference, point, sun_altaz)
 
 
 @dataclass

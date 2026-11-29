@@ -42,6 +42,8 @@ class DirectMount:
         backlash = cfg.get("backlash") or {}
         self.backlash = {a: float(backlash.get(a, {"az": 0.5, "alt": 0.15}[a])) for a in AXES} \
             if backlash.get("enabled", True) else None
+        # 0 より大きければ、方位の導入は向きによらず毎回、目標のこの角度（度）手前へ行ってから + に進む
+        self.az_approach = float(backlash.get("az_approach", 0.0)) if self.backlash else 0.0
         self.poll_interval = poll_interval
         self.hold_timeout = hold_timeout
         self.board = board or MotorBoard(port)
@@ -258,26 +260,42 @@ class DirectMount:
             self._change_speed(axis, speed, False)
 
     # 導入（軸の角度で目標を渡す）
+    def goto_legs(self, targets, start=None):
+        """導入で順に動かす区間 [(軸, 着く角度)]。目標より手前へ行き過ぎる区間も含む（太陽の確認にも使う）。"""
+        if start is None:
+            with self.state_lock:
+                start = dict(self.positions)
+        legs = []
+        for axis, target in targets.items():
+            self.envelope.check_target(axis, target)
+            delta = target - start[axis]
+            if abs(delta) > self.safety.max_goto_deg:
+                raise SafetyError(f"{axis}: {delta:+.1f}° は 1 回の上限 {self.safety.max_goto_deg:.0f}° を超えます")
+            approach = (self.backlash[axis] if self.backlash else 0.0) + GOTO_APPROACH
+            if axis == "az" and self.az_approach > 0:
+                # 取り付け部のがたは、短い近づけ直しでは側がそろわないので、いつも長く + に進んで止める
+                # （2026-11-29 実測）。範囲の端では短くするが、通常の近づけ直しより短くはしない
+                lowest = self.envelope.axis_range(axis)[0]
+                pre = min(max(target - self.az_approach, lowest), target - approach)
+            elif delta < 0 or self.last_direction[axis] < 0:
+                pre = target - approach
+            else:
+                pre = None
+            if pre is not None:
+                self.envelope.check_target(axis, pre)
+                legs.append((axis, pre))
+            legs.append((axis, target))
+        return legs
+
     def goto_axes(self, targets, label="目標"):
-        """targets は軸ごとの目標（軸の角度）。各軸 45° 以内、範囲の内側。最後は + 向きから近づける。"""
+        """targets は軸ごとの目標（軸の角度）。各軸 max_goto_deg 以内、範囲の内側。最後は + 向きから近づける。"""
         with self.state_lock:
             if self.moves or self.goto or self.track_rates:
                 raise MountError("移動中や追尾中は導入を始められません")
             if self.fault:
                 raise MountError(f"見張りが止めました（{self.fault}）")
             start = dict(self.positions)
-        legs = []
-        for axis, target in targets.items():
-            self.envelope.check_target(axis, target)
-            delta = target - start[axis]
-            if abs(delta) > self.safety.max_move_deg:
-                raise SafetyError(f"{axis}: {delta:+.1f}° は 1 回の上限 {self.safety.max_move_deg:.0f}° を超えます")
-            approach = (self.backlash[axis] if self.backlash else 0.0) + GOTO_APPROACH
-            if delta < 0 or self.last_direction[axis] < 0:
-                pre = target - approach
-                self.envelope.check_target(axis, pre)
-                legs.append((axis, pre))
-            legs.append((axis, target))
+        legs = self.goto_legs(targets, start)
         plan_time = sum(abs(b - a) for a, b in self._leg_spans(start, legs)) / 0.5 + 3 * len(legs)
         timeout = plan_time * 1.5 + 5
         now = time.monotonic()

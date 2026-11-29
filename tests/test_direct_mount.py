@@ -13,7 +13,7 @@ from observatory.direct_mount import DirectMount
 from observatory.motor import MotorBoard, MotorError
 from observatory.mount import MountError
 from observatory.safety import (Envelope, Monitor, Reference, SafetyConfig, SafetyError, angular_separation,
-                                check_sun, power_on_reference)
+                                check_sun, check_sun_path, power_on_reference)
 
 K = CPR / 360.0
 
@@ -94,6 +94,18 @@ class SafetyTest(unittest.TestCase):
         check_sun(cfg, ref, {"az": 100.0, "alt": 20.0}, (150.0, 25.0))
         check_sun(cfg, Reference(), {"az": 100.0, "alt": 20.0}, (100.0, 20.0))  # 未確定では判断しない
         self.assertAlmostEqual(angular_separation(0, 0, 90, 0), 90.0)
+
+    def test_sun_on_the_way(self):
+        cfg = SafetyConfig()
+        ref = power_on_reference()
+        start, end = {"az": 0.0, "alt": 20.0}, {"az": 150.0, "alt": 20.0}
+        check_sun(cfg, ref, end, (75.0, 20.0))  # 着く先は太陽から遠い
+        with self.assertRaises(SafetyError):
+            check_sun_path(cfg, ref, start, end, (75.0, 20.0))  # 途中で通る
+        # 方位を先に、次に高度を動かすので、角を曲がる道筋で調べる
+        with self.assertRaises(SafetyError):
+            check_sun_path(cfg, ref, start, {"az": 90.0, "alt": 70.0}, (90.0, 45.0))
+        check_sun_path(cfg, ref, start, {"az": 90.0, "alt": 70.0}, (0.0, 70.0))
 
     def test_monitor(self):
         cfg = SafetyConfig()
@@ -222,6 +234,25 @@ class DirectMountTest(unittest.TestCase):
         cmds = [c for c in self.fake.axes["1"].commands if c.startswith("G")]
         self.assertEqual(cmds[-1][2], "0")  # 最後の区間は + 向き
 
+    def test_az_approach_is_same_from_either_side(self):
+        m = self.make(reference=power_on_reference(), backlash={"az_approach": 10.0})
+        for start in (-5.0, 5.0, 0.0):
+            self.assertEqual([leg for leg in m.goto_legs({"az": 0.0}, {"az": start}) if leg[0] == "az"],
+                             [("az", -10.0), ("az", 0.0)])
+        m.goto_axes({"az": 1.0}, "テスト")
+        self.assertTrue(wait_for(lambda: m.status()["goto"] is None, timeout=20))
+        self.assertTrue(m.status()["goto_result"]["ok"])
+        self.assertAlmostEqual(self.pos("az"), 1.0, delta=0.01)
+        cmds = [c for c in self.fake.axes["1"].commands if c.startswith("G")]
+        self.assertEqual([c[2] for c in cmds], ["1", "0"])  # 戻ってから + に進む
+
+    def test_az_approach_is_shortened_at_range_end(self):
+        m = self.make(reference=power_on_reference(), backlash={"az_approach": 10.0})
+        low = m.envelope.axis_range("az")[0]
+        self.assertEqual(m.goto_legs({"az": low + 3.0}, {"az": low + 5.0})[0], ("az", low))
+        with self.assertRaises(SafetyError):
+            m.goto_legs({"az": low + 0.1}, {"az": low + 5.0})
+
     def test_goto_rejects_over_limit(self):
         m = self.make(reference=power_on_reference())
         with self.assertRaises(SafetyError):
@@ -229,6 +260,14 @@ class DirectMountTest(unittest.TestCase):
         with self.assertRaises(SafetyError):
             m.goto_axes({"alt": 93.0})
         self.assertIsNone(m.status()["goto"])
+
+    def test_goto_limit_is_separate_from_stick(self):
+        m = self.make(reference=power_on_reference())
+        m.safety.max_goto_deg = 180.0
+        m.goto_axes({"az": 120.0})
+        self.assertIsNotNone(m.status()["goto"])
+        m.stop()
+        self.assertEqual(m.safety.max_move_deg, 45.0)
 
     def test_unexpected_motion_stops_and_latches(self):
         m = self.make(reference=power_on_reference())

@@ -30,7 +30,8 @@ class RebootApiTest(unittest.TestCase):
         cfg["capture"]["preview_dir"] = cls.tmp.name
         cfg["mount"]["port"] = "/dev/null-not-a-mount"
         app = create_app(cfg)
-        cls.reboot = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/host/reboot")
+        cls.reboot, cls.restart = (next(r.endpoint for r in app.routes if getattr(r, "path", None) == path)
+                                   for path in ("/api/host/reboot", "/api/host/restart-app"))
 
     @classmethod
     def tearDownClass(cls):
@@ -53,6 +54,13 @@ class RebootApiTest(unittest.TestCase):
 
     def test_refuses_without_permission(self):
         self.assertEqual(self.call({"confirm": True}, allowed=False), (503, False))
+
+    def test_restarts_app(self):
+        for body, started, expected in (({"confirm": True}, True, 200), ({"confirm": True}, False, 503), ({}, True, 400)):
+            with mock.patch.object(host, "restart_app_later", return_value=started) as later:
+                result = type(self).restart(request(), body)
+            status = result.status_code if isinstance(result, JSONResponse) else 200
+            self.assertEqual((status, later.called), (expected, expected != 400))
 
 
 if __name__ == "__main__":

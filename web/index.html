@@ -48,7 +48,7 @@
     <div class="head"><span class="title">状態</span><button id="close-status" class="close" aria-label="閉じる">×</button></div>
     <dl id="status-list"></dl>
     <button id="fullscreen">全画面</button>
-    <details><summary>ホストの操作</summary><div class="row"><button id="host-reboot">ホストを再起動</button></div><div id="host-state" class="note"></div></details>
+    <details><summary>ホストの操作</summary><div class="row"><button id="app-restart">アプリを再起動</button><button id="host-reboot">ホストを再起動</button></div><div id="host-state" class="note"></div></details>
   </div>
   <div id="camera" class="panel sheet" hidden>
     <div class="head"><span class="title">露出</span><button id="close-camera" class="close" aria-label="閉じる">×</button></div>
@@ -71,6 +71,7 @@
       </div>
       <div class="title">プレートソルブ（ファインダー）</div>
       <div class="row"><button id="plate-start" class="go">アラインメント開始</button><button id="plate-cancel">中止</button></div>
+      <label>重ねる映像 <select id="plate-source"><option value="stream">配信（H.264）</option><option value="mjpeg">カメラ（MJPEG）</option></select></label>
       <div id="plate-state" class="note"></div>
       <table id="plate-points"></table>
       <details><summary>？ 説明</summary><div class="note">空の範囲タブで指定した範囲の高度 30〜50° の 3 点へ架台が自動で動き、ファインダーの写真を ASTAP で解いて向きと傾きを求めます。</div></details>
@@ -194,5 +195,5 @@
   <button id="stop">停止</button>
 </div>
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="app.js?v=20"></script>
+<script src="app.js?v=22"></script>
 </body></html>

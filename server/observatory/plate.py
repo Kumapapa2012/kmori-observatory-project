@@ -39,8 +39,72 @@ def visible(mask, az):
     return mask["bins"][int(alignment_model.wrap360(az) // (360 / SKY_BINS)) % SKY_BINS]
 
 
+class Distortion:
+    """ファインダーのレンズの樽型の歪みを直す。ASTAP は直線の解しか当てないので、直さないと使う星の
+    組によって解いた中心が数′ぶれる（2026-11-29 実測: 同じ画像の組で最大 6′、直すと 0.4′）。
+
+    歪みの中心 c = 画像の中心 + (cx, cy) からの画素 q（y は下向き）を、q·(1 + k1·r² + k2·r⁴) へ移す。
+    r = |q|/1000。係数は size（幅, 高さ）の画像で tools/calibrate_finder_lens.py が測る。"""
+
+    def __init__(self, cfg):
+        self.k1, self.k2 = float(cfg["k1"]), float(cfg.get("k2", 0.0))
+        self.cx, self.cy = float(cfg.get("cx", 0.0)), float(cfg.get("cy", 0.0))
+        self.size = tuple(int(v) for v in cfg["size"])
+        self._map = None
+
+    def _offset(self, col, row):
+        """元の画素の位置が、直したあとにずれる量。"""
+        qx = col - (self.size[0] - 1) / 2 - self.cx
+        qy = row - (self.size[1] - 1) / 2 - self.cy
+        r2 = (qx * qx + qy * qy) / 1e6
+        gain = self.k1 * r2 + self.k2 * r2 * r2
+        return qx * gain, qy * gain
+
+    def point(self, col, row):
+        """元の画像の画素 (列, 行) が、直した画像で来る位置。"""
+        dx, dy = self._offset(col, row)
+        return col + dx, row + dy
+
+    def image(self, data):
+        """元の画像（行 × 列の明るさ）から、歪みを直した同じ大きさの画像を作る。"""
+        import numpy as np
+        if self._map is None:
+            width, height = self.size
+            rows, cols = np.mgrid[0:height, 0:width].astype(np.float64)
+            # 直したあとの各画素が元のどこから来るかを、繰り返して逆に解く
+            x, y = cols, rows
+            for _ in range(8):
+                dx, dy = self._offset(x, y)
+                x, y = cols - dx, rows - dy
+            x, y = np.clip(x, 0, width - 1.001), np.clip(y, 0, height - 1.001)
+            x0, y0 = x.astype(np.intp), y.astype(np.intp)
+            self._map = x0, y0, (x - x0).astype(np.float32), (y - y0).astype(np.float32)
+        x0, y0, fx, fy = self._map
+        top = data[y0, x0] * (1 - fx) + data[y0, x0 + 1] * fx
+        bottom = data[y0 + 1, x0] * (1 - fx) + data[y0 + 1, x0 + 1] * fx
+        return top * (1 - fy) + bottom * fy
+
+    def file(self, source, target):
+        """source の画像の歪みを直して target（16 ビットのグレーの PNG）に書く。大きさが係数を
+        測ったときと違うか、書けなければ False。"""
+        import numpy as np
+        from PIL import Image
+        with Image.open(source) as image:
+            if image.size != self.size:
+                return False
+            # 重ねた画像は 16 ビット、1 コマだけの画像は 8 ビット
+            if image.mode.startswith("I"):
+                data = np.asarray(image, dtype=np.float32) / 256.0
+            else:
+                data = np.asarray(image.convert("L"), dtype=np.float32)
+        return write_stack([self.image(data)], target) > 0
+
+
 class Solver:
-    """ASTAP の CLI で 1 枚を解く。結果は J2000 の視野の中心（赤経 時、赤緯 度）。"""
+    """ASTAP の CLI で 1 枚を解く。結果は J2000 の視野の中心（赤経 時、赤緯 度）。
+
+    設定に distortion があれば、歪みを直した画像（名前の末尾が _undist）を作ってそれを解く。
+    元の画像は係数を測り直せるように残す。"""
 
     def __init__(self, cfg):
         self.astap = cfg.get("astap", "astap_cli")
@@ -48,14 +112,23 @@ class Solver:
         self.database = cfg.get("database", "w08")
         self.fov = float(cfg.get("fov_height", 13.3))  # 切り抜いたあとの画像の高さの視野（度）
         self.timeout = float(cfg.get("timeout", 60))
+        self.distortion = Distortion(cfg["distortion"]) if cfg.get("distortion") else None
 
     def available(self):
         return shutil.which(self.astap) is not None
 
     def solve(self, image, hint=None, radius=None, point=None, cancel=None):
-        """hint は (赤経 時, 赤緯 度)。point は向きとして返す画素（左上原点の (列, 行)）で、None なら中心。
-        解けなければ None。"""
+        """hint は (赤経 時, 赤緯 度)。point は向きとして返す元の画像の画素（左上原点の (列, 行)）で、
+        None なら中心。解けなければ None。"""
         image = Path(image)
+        if self.distortion:
+            corrected = image.with_name(image.stem + "_undist.png")
+            if self.distortion.file(image, corrected):
+                image = corrected
+                if point is not None:
+                    point = self.distortion.point(*point)
+            else:
+                print(f"plate solve: 歪みを直せないので、元の画像を解きます {image}", flush=True)
         args = [self.astap, "-f", str(image), "-d", self.database_dir, "-D", self.database, "-fov", f"{self.fov:.2f}"]
         if hint:
             args += ["-ra", f"{hint[0]:.4f}", "-spd", f"{hint[1] + 90:.4f}", "-r", f"{radius or 10:.0f}"]
@@ -157,23 +230,66 @@ def grab_finder_stack(url, path, frames=8, crop_x=160, width=1920, height=1080, 
                 return
             yield np.frombuffer(data, np.uint8).reshape(height, w)
 
-    picked = []
     try:
-        for frame in distinct_exposures(read(), change):
-            picked.append(frame.astype(np.float32))
-            if len(picked) >= frames:
-                break
+        picked = pick_exposures(read(), frames, change)
     finally:
         proc.kill()
         proc.wait()
+    return write_stack(picked, path)
+
+
+def pick_exposures(frames, count, change):
+    """違う露出のコマを count 枚まで集める。"""
+    import numpy as np
+    picked = []
+    for frame in distinct_exposures(frames, change):
+        picked.append(frame.astype(np.float32))
+        if len(picked) >= count:
+            break
+    return picked
+
+
+def write_stack(picked, path):
+    """コマを平均して 16 ビットのグレーの PNG にし、使った枚数を返す。書けなければ 0。"""
+    import numpy as np
     if not picked:
         return 0
     mean = np.mean(picked, axis=0)
+    height, w = mean.shape
     out = np.clip(mean * 256.0, 0, 65535).astype("<u2")
     result = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray16le",
                              "-s", f"{w}x{height}", "-i", "-", "-pix_fmt", "gray16be", str(path)],
                             input=out.tobytes(), capture_output=True, timeout=30)
     return len(picked) if result.returncode == 0 else 0
+
+
+def jpeg_frames(jpeg_path, crop_x=160, width=1920, height=1080, timeout=30):
+    """上書きされ続ける JPEG を、更新のたびに 1 コマ（左右を切ったグレー）として返す。
+    呼んだ時点より前に書かれたものは使わないので、配信が止まっていれば何も返さない。"""
+    import numpy as np
+    from PIL import Image
+    seen = time.time_ns()
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            with open(jpeg_path, "rb") as f:
+                written = os.fstat(f.fileno()).st_mtime_ns
+                if written > seen:
+                    seen = written
+                    with Image.open(f) as image:
+                        image.draft("L", image.size)  # 明るさだけを復号して軽くする
+                        frame = np.asarray(image.convert("L"))
+                    if frame.shape == (height, width):
+                        yield frame[:, crop_x:width - crop_x]
+                    continue
+        except OSError:
+            pass  # まだファイルがない、または壊れたコマ
+        time.sleep(0.01)
+
+
+def grab_finder_stack_mjpeg(jpeg_path, path, frames=8, crop_x=160, width=1920, height=1080, timeout=30, change=3.0):
+    """grab_finder_stack と同じ重ね撮りを、H.264 にする前の MJPEG のコマで行う。"""
+    return write_stack(pick_exposures(jpeg_frames(jpeg_path, crop_x, width, height, timeout), frames, change), path)
 
 
 def grab_finder(url, path, crop_x=160, timeout=20):

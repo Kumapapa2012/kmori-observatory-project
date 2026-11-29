@@ -78,6 +78,8 @@ function centeringNotice(latest) {
 }
 function render() {
   renderPlate();
+  // 選んでいる最中は、状態の受信で書き戻さない
+  if (latest && document.activeElement !== $("plate-source")) $("plate-source").value = latest.plate_source;
   renderFocus();
   renderReference();
   let system;
@@ -207,7 +209,7 @@ function connectStatus() {
     wsOpen = true;
     if (rebooting && wentDown) {
       rebooting = wentDown = false;
-      $("host-reboot").disabled = false;
+      setRestartButtons(false);
       $("host-state").textContent = "再起動しました";
     }
     render();
@@ -909,6 +911,16 @@ async function saveSkyMask() {
   return !r.error;
 }
 $("sky-save").addEventListener("click", saveSkyMask);
+$("plate-source").addEventListener("change", async () => {
+  const select = $("plate-source");
+  try {
+    const r = await postJson("/api/plate/source", {source: select.value});
+    if (!r.ok) throw new Error();
+  } catch {
+    showNotice("重ねる映像を切り替えられませんでした");
+  }
+  select.blur();
+});
 $("plate-start").addEventListener("click", async () => {
   if ($("sky-state").textContent === "未保存" && !(await saveSkyMask())) {
     $("plate-state").textContent = "空の範囲を保存できません。空の範囲タブを確かめてください";
@@ -1204,22 +1216,31 @@ $("fullscreen").addEventListener("click", async () => {
   } catch (e) { /* 非対応のブラウザでは CSS の回転で横表示を保つ */ }
 });
 
-// ホストの再起動。結果は接続の切断と復帰で分かる
-$("host-reboot").addEventListener("click", async () => {
-  if (!confirm("ホストを再起動します。架台は停止し、映像と操作は 1〜2 分使えません。")) return;
+// アプリとホストの再起動。結果は接続の切断と復帰で分かる
+function setRestartButtons(disabled) {
+  for (const id of ["app-restart", "host-reboot"]) $(id).disabled = disabled;
+}
+async function requestRestart(url, message, progress) {
+  if (!confirm(message)) return;
   releaseStick();
-  $("host-reboot").disabled = true;
+  setRestartButtons(true);
   try {
-    const r = await postJson("/api/host/reboot", {confirm: true});
+    const r = await postJson(url, {confirm: true});
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || "再起動できませんでした");
     rebooting = true;
-    $("host-state").textContent = "再起動しています。戻らない場合は Wi-Fi の接続先を確かめてください";
+    $("host-state").textContent = progress;
   } catch (e) {
-    $("host-reboot").disabled = false;
+    setRestartButtons(false);
     $("host-state").textContent = e instanceof TypeError ? "再起動の指示を送れませんでした" : e.message;
   }
-});
+}
+$("app-restart").addEventListener("click", () => requestRestart("/api/host/restart-app",
+  "アプリと映像配信を再起動します。架台は停止し、映像と操作は 30 秒ほど使えません。",
+  "アプリを再起動しています"));
+$("host-reboot").addEventListener("click", () => requestRestart("/api/host/reboot",
+  "ホストを再起動します。架台は停止し、映像と操作は 1〜2 分使えません。",
+  "再起動しています。戻らない場合は Wi-Fi の接続先を確かめてください"));
 
 render();
 connectStatus();

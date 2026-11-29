@@ -69,6 +69,54 @@ class PixelTest(unittest.TestCase):
             P.check_sky_mask({"bins": [True] * 10})
 
 
+class DistortionTest(unittest.TestCase):
+    CFG = {"k1": 0.0242, "k2": 0.003, "cx": -4.0, "cy": 14.0, "size": [1600, 1080]}
+
+    def test_point(self):
+        lens = P.Distortion(self.CFG)
+        centre = (799.5 - 4.0, 539.5 + 14.0)
+        self.assertEqual(lens.point(*centre), centre)
+        # 中心から 800px の点は、外へ約 13px 動く（実測の値）
+        col, row = lens.point(centre[0] + 800, centre[1])
+        self.assertAlmostEqual(col - centre[0] - 800, 13.4, delta=0.2)
+        self.assertAlmostEqual(row, centre[1])
+
+    def test_image_moves_star_to_point(self):
+        import numpy as np
+        lens = P.Distortion(self.CFG)
+        rows, cols = np.mgrid[0:1080, 0:1600]
+        star = (1500.0, 100.0)
+        data = np.exp(-((cols - star[0]) ** 2 + (rows - star[1]) ** 2) / 8.0).astype(np.float32)
+        out = lens.image(data)
+        found = (float((out * cols).sum() / out.sum()), float((out * rows).sum() / out.sum()))
+        for got, want in zip(found, lens.point(*star)):
+            self.assertAlmostEqual(got, want, delta=0.1)
+
+    def test_solver_uses_corrected_image_and_point(self):
+        from unittest import mock
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "point1.png"
+            Image.new("L", (1600, 1080), 20).save(source)
+            solver = P.Solver({"distortion": self.CFG})
+            values = {"PLTSOLVD": "T", "CRVAL1": "100.0", "CRVAL2": "20.0"}
+            with mock.patch.object(P.subprocess, "Popen") as popen, \
+                    mock.patch.object(P, "write_stack", return_value=1), \
+                    mock.patch.object(P, "parse_ini", return_value=values), \
+                    mock.patch.object(P, "pixel_to_radec", return_value=(100.0, 20.0)) as to_radec:
+                self.assertIsNotNone(solver.solve(source, point=(1500.0, 100.0)))
+            args = popen.call_args[0][0]
+            self.assertEqual(args[args.index("-f") + 1], str(Path(folder) / "point1_undist.png"))
+            self.assertEqual(to_radec.call_args[0][1:], solver.distortion.point(1500.0, 100.0))
+
+    def test_other_size_is_not_corrected(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "a.png"
+            Image.new("L", (640, 480)).save(source)
+            self.assertFalse(P.Distortion(self.CFG).file(source, Path(folder) / "b.png"))
+
+
 class StackTest(unittest.TestCase):
     def test_picks_last_frame_of_each_exposure(self):
         import numpy as np
@@ -85,6 +133,30 @@ class StackTest(unittest.TestCase):
         self.assertEqual(len(picked), 3)
         for got, exposure in zip(picked, (1, 2, 3)):
             self.assertIs(got, frames[exposure * 15 + 14])
+
+
+    def test_reads_only_new_jpeg_frames(self):
+        import os
+        import threading
+        import numpy as np
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "finder.jpg"
+            Image.new("L", (64, 48), 200).save(path, "JPEG")  # 呼ぶ前からあるコマは使わない
+            self.assertEqual(list(P.jpeg_frames(path, 8, 64, 48, timeout=0.2)), [])
+
+            def writer():
+                for level in (20, 20, 60, 60, 100, 100, 140):
+                    time.sleep(0.08)
+                    Image.new("L", (64, 48), level).save(Path(d) / "tmp.jpg", "JPEG")
+                    os.replace(Path(d) / "tmp.jpg", path)
+
+            thread = threading.Thread(target=writer)
+            thread.start()
+            picked = P.pick_exposures(P.jpeg_frames(path, 8, 64, 48, timeout=2), 2, 3.0)
+            thread.join()
+            self.assertEqual([round(float(np.mean(f))) for f in picked], [60, 100])
+            self.assertEqual(picked[0].shape, (48, 48))
 
 
 class FakeRig:

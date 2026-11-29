@@ -47,16 +47,18 @@ paths:
     source: publisher
   # ファインダーのカメラ（H264 USB Camera、32e4:9422。以前は C270）。撮影には使わないので MediaMTX が直接 FFmpeg を起動し、落ちたら起動し直す。
   # ブラウザでは http://<ホスト>:8889/finder/ で単独でも見られる
+  # 2 つ目の出力は、カメラの MJPEG を無変換でメモリ上の 1 ファイルに上書きし続ける（星の重ね撮り用）
   finder:
     source: publisher
     runOnInit: >-
       ffmpeg -nostdin -hide_banner -loglevel warning
       -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi
       -fflags nobuffer -flags low_delay
-      -f v4l2 -input_format mjpeg -video_size 1920x1080
+      -f v4l2 -input_format mjpeg -video_size 1920x1080 -framerate 15
       -i /dev/v4l/by-id/usb-H264_USB_Camera_H264_USB_Camera_2020032801-video-index0
       -map 0:v -vf scale_vaapi=format=nv12
-      -c:v h264_vaapi -profile:v constrained_baseline -bf 0 -g 30
+      -c:v h264_vaapi -profile:v constrained_baseline -bf 0 -g 15
       -rc_mode VBR -b:v 8M -maxrate 12M -async_depth 1
       -f rtsp -rtsp_transport tcp -pkt_size 1200 rtsp://127.0.0.1:8554/finder
+      -map 0:v -c:v copy -f image2 -update 1 -atomic_writing 1 -y /dev/shm/observatory-finder.jpg
     runOnInitRestart: yes

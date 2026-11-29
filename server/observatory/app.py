@@ -26,7 +26,7 @@ from .guiding import FrameReader, Guider, apply_correction, field_rotation_rate,
 from .direct_mount import DirectMount
 from .mount import Mount, MountError
 from . import plate as plate_model
-from .safety import Reference, SafetyError, check_sun
+from .safety import Reference, SafetyError, check_sun_path
 from .sky import LABELS, Sky, TargetError, format_radec
 from .sky import resolve as resolve_target
 from .state import StateStore
@@ -62,6 +62,9 @@ PLATE_MAX_SUN_ALT = -8.0
 # アラインメント中に月から離す角度（度）。月明かりでファインダーの星が埋もれる
 PLATE_MOON_SEP = 20.0
 FINDER_RTSP = "rtsp://127.0.0.1:8554/finder"
+# config/mediamtx.yml の finder が書き続けるカメラのコマ
+FINDER_JPEG = "/dev/shm/observatory-finder.jpg"
+PLATE_SOURCES = ("stream", "mjpeg")
 
 
 class MountSupervisor:
@@ -292,7 +295,9 @@ def describe_plan(plan):
 def describe_direct_plan(plan):
     az = f"方位 {'東回り（右）' if plan['d_az'] >= 0 else '西回り（左）'}に {abs(plan['d_az']):.1f}°"
     alt = f"高度 {'上' if plan['d_alt'] >= 0 else '下'}へ {abs(plan['d_alt']):.1f}°"
-    return (f"{az}、{alt}。基板の目標移動で動き、最後は + 向きから近づけます。止める条件: 範囲の外、"
+    approach = plan.get("az_approach", 0)
+    over = f"方位は毎回、目標の {approach:.0f}° 手前まで行ってから進みます。" if approach else ""
+    return (f"{az}、{alt}。基板の目標移動で動き、最後は + 向きから近づけます。{over}止める条件: 範囲の外、"
             f"時間切れ、読み取りの飛び・停滞・頼んでいない動き")
 
 
@@ -520,6 +525,7 @@ def create_app(cfg):
                         if effective_alignment(state) and mount_ok else None,
             "notice": notice["message"],
             "plate_alignment": plate["run"].snapshot() if plate["run"] else None,
+            "plate_source": state["plate_source"],
             "centering": centering["run"].snapshot() if centering["run"] else None,
             "tracking": {"target": tracking["target"]["key"] if tracking["target"] else None,
                          "label": tracking["target"]["label"] if tracking["target"] else None,
@@ -609,21 +615,41 @@ def create_app(cfg):
     # 緊急停止は WebSocket が切れていても効くように、単純な POST で受ける
     app.post("/api/mount/stop")(stop_mount)
 
-    @app.post("/api/host/reboot")
-    def reboot_host(request: Request, body: dict = Body(...)):
+    def check_restart(request, body):
+        """再起動の要求を受けられなければ、返す応答。"""
         # 他のサイトのページから送れないように、JSON と明示の確認だけを受ける
         if not request.headers.get("content-type", "").startswith("application/json") or body.get("confirm") is not True:
             return JSONResponse({"error": "confirm を true にして JSON で送ってください"}, 400)
         if capture.status()["kind"] != "none":
             return JSONResponse({"error": "撮影中です。撮影を止めてから再起動してください"}, 409)
-        if not host.can_reboot():
-            return JSONResponse({"error": "このホストは画面からの再起動を許可していません"}, 503)
-        print(f"host reboot from {request.client.host if request.client else '?'}", flush=True)
+        return None
+
+    def stop_before_restart(what, request):
+        print(f"{what} from {request.client.host if request.client else '?'}", flush=True)
         clear_tracking()
         # 止められなくても再起動は続ける。架台との通信の不調から戻すために再起動することがある
         if isinstance(stop_mount(), JSONResponse):
-            print("reboot: mount stop was not confirmed", flush=True)
+            print(f"{what}: mount stop was not confirmed", flush=True)
+
+    @app.post("/api/host/reboot")
+    def reboot_host(request: Request, body: dict = Body(...)):
+        refused = check_restart(request, body)
+        if refused:
+            return refused
+        if not host.can_reboot():
+            return JSONResponse({"error": "このホストは画面からの再起動を許可していません"}, 503)
+        stop_before_restart("host reboot", request)
         host.reboot_later()
+        return {"ok": True}
+
+    @app.post("/api/host/restart-app")
+    def restart_app(request: Request, body: dict = Body(...)):
+        refused = check_restart(request, body)
+        if refused:
+            return refused
+        stop_before_restart("app restart", request)
+        if not host.restart_app_later():
+            return JSONResponse({"error": "再起動を始められませんでした"}, 503)
         return {"ok": True}
 
     @app.get("/stop")
@@ -752,6 +778,18 @@ def create_app(cfg):
         apply_reference()
         return {"ok": True}
 
+    @app.get("/api/plate/source")
+    def get_plate_source():
+        return {"source": store.get()["plate_source"]}
+
+    @app.post("/api/plate/source")
+    def set_plate_source(body: dict = Body(...)):
+        source = body.get("source")
+        if source not in PLATE_SOURCES:
+            return JSONResponse({"error": "source は stream か mjpeg を指定してください"}, 400)
+        store.update(plate_source=source)
+        return {"source": source}
+
     @app.get("/api/sky-mask")
     def get_sky_mask():
         return store.get()["sky_mask"] or plate_model.DEFAULT_SKY_MASK
@@ -789,9 +827,23 @@ def create_app(cfg):
         width, height = plate_cfg.get("finder_size", [1920, 1080])
         point = (finder_point["x"] * width - crop, finder_point["y"] * height)
         stack = int(plate_cfg.get("stack", 8))
+        # 比べられるように、途中で切り替えても 1 回のアラインメントや寄せは同じ系統で通す
+        source = store.get()["plate_source"]
+
+        def capture_frame(path):
+            started, used = time.monotonic(), 1
+            if source == "mjpeg":
+                used = plate_model.grab_finder_stack_mjpeg(FINDER_JPEG, path, stack, crop, width, height)
+            elif stack > 1:
+                used = plate_model.grab_finder_stack(FINDER_RTSP, path, stack, crop, width, height)
+            elif not plate_model.grab_finder(FINDER_RTSP, path, crop):
+                used = 0
+            print(f"plate capture: source={source} frames={used} "
+                  f"{time.monotonic() - started:.1f}s {path}", flush=True)
+            return used > 0
+
         return {
-            "capture": lambda path: (plate_model.grab_finder_stack(FINDER_RTSP, path, stack, crop, width, height) > 0
-                                     if stack > 1 else plate_model.grab_finder(FINDER_RTSP, path, crop)),
+            "capture": capture_frame,
             "point": point,
             "altaz_of": lambda ra, dec, t: tuple(map(float, sky.altaz_of_radec(ra, dec, t))),
             "radec_of": lambda az, alt: tuple(map(float, sky.radec_of(az, alt))),
@@ -1080,22 +1132,28 @@ def create_app(cfg):
         model = alignment_model.axis_of(current, info["az"], info["alt"], here["az"])
         d_az = model["az"] - here["az"]
         d_alt = model["alt"] - here["alt"]
-        if abs(d_az) > GOTO_MAX_DEG or abs(d_alt) > GOTO_MAX_DEG:
+        limit = mount.safety.max_goto_deg
+        if abs(d_az) > limit or abs(d_alt) > limit:
             raise TargetError(f"移動が大きすぎます（方位 {d_az:+.1f}°、高度 {d_alt:+.1f}°）。"
-                              f"各軸 {GOTO_MAX_DEG:.0f}° 以内になるよう、途中の天体を経由してください")
+                              f"各軸 {limit:.0f}° 以内になるよう、途中の天体を経由してください")
         axis_target = {"az": here["az"] + d_az, "alt": here["alt"] + d_alt}
         try:
             for axis, value in axis_target.items():
                 mount.envelope.check_target(axis, value)
             sun_az, sun_alt = sky.altaz("sun")
-            check_sun(mount.safety, mount.reference, axis_target, (float(sun_az), float(sun_alt)))
+            # 手前へ行き過ぎる区間も含めて、動く順にたどる
+            point_on_way = dict(here)
+            for axis, value in mount.goto_legs(axis_target, here):
+                after = {**point_on_way, axis: value}
+                check_sun_path(mount.safety, mount.reference, point_on_way, after, (float(sun_az), float(sun_alt)))
+                point_on_way = after
         except SafetyError as e:
             raise TargetError(str(e))
         point = alignment_model.pointing(current, here)
         return {"label": target["label"], "from": point, "to": {"az": info["az"], "alt": info["alt"]},
                 "d_az": d_az, "d_alt": d_alt, "az_direction": 1 if d_az >= 0 else -1, "az_amount": abs(d_az),
                 "alt_range": [min(point["alt"], info["alt"]), max(point["alt"], info["alt"])],
-                "timeout": None, "axis_target": axis_target, "backend": "direct"}
+                "timeout": None, "axis_target": axis_target, "backend": "direct", "az_approach": mount.az_approach}
 
     @app.post("/api/goto/plan")
     def plan_goto(body: dict = Body(...)):
